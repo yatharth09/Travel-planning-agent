@@ -59,7 +59,7 @@ if not GROQ_API_KEY:
 # LLM - original model kept
 # =========================
 llm = ChatGroq(
-    model="llama-3.3-70b-versatile",
+    model="openai/gpt-oss-120b",
     api_key=GROQ_API_KEY,
 )
 
@@ -332,8 +332,8 @@ def flight_agent(state: TravelState):
 
         prompt = FLIGHT_AGENT_PROMPT.format(
             query=query,
-            airport_data=str(airports)[:3000],
-            airline_data=str(airlines)[:3000],
+            airport_data=str(airports)[:1500],
+            airline_data=str(airlines)[:1500],
         )
 
         response = llm.invoke(
@@ -488,51 +488,80 @@ If exact live prices are unavailable, clearly label estimates as approximate.
     }
 
 
+
+def truncate_text(text: Any, max_chars: int = 2000) -> str:
+    """Limit the size of agent output before sending it to the LLM."""
+    if not text:
+        return "Information unavailable."
+
+    text = str(text)
+
+    if len(text) > max_chars:
+        return text[:max_chars] + "\n[Content truncated]"
+
+    return text
+
+
+
 # =========================
 # Itinerary Agent - original behavior extended with selected results
 # =========================
+
 def itinerary_agent(state: TravelState):
     prompt = f"""
-Create a complete travel itinerary.
+Create a practical travel itinerary.
 
 User Query:
-{state['user_query']}
+{truncate_text(state.get('user_query', ''), 1000)}
 
 Trip Constraints:
-{state.get('trip_constraints', {})}
+{truncate_text(str(state.get('trip_constraints', {})), 500)}
 
 Flight Results:
-{state.get('flight_results', '')}
+{truncate_text(state.get('flight_results', ''), 1500)}
 
 Hotel Results:
-{state.get('hotel_results', '')}
+{truncate_text(state.get('hotel_results', ''), 1500)}
 
 Weather Results:
-{state.get('weather_results', '')}
+{truncate_text(state.get('weather_results', ''), 1000)}
 
 Budget Results:
-{state.get('budget_results', '')}
+{truncate_text(state.get('budget_results', ''), 1000)}
 
-Make the itinerary practical, budget-aware, and easy to follow.
-Create a clear draft that is ready for human review.
+Instructions:
+- Create a day-by-day itinerary.
+- Include practical travel suggestions.
+- Consider the user's budget.
+- Include accommodation and transportation advice.
+- Avoid inventing live prices.
+- Keep the itinerary concise and useful.
+
+Return a structured itinerary.
 """
 
     response = llm.invoke(
         [
-            SystemMessage(content="You are an expert travel planner."),
+            SystemMessage(
+                content="You are an expert travel planner. "
+                "Generate concise, practical itineraries."
+            ),
             HumanMessage(content=prompt),
         ]
     )
 
     approval_request = (
-        "Please review the generated draft itinerary. Approve it to create the "
-        "final polished plan, or provide feedback for revision."
+        "Please review the generated draft itinerary. "
+        "Approve it to create the final polished plan, "
+        "or provide feedback for revision."
     )
 
     return {
         "itinerary": response.content,
         "approval_request": approval_request,
-        "messages": [AIMessage(content="Draft itinerary created for human review.")],
+        "messages": [
+            AIMessage(content="Draft itinerary created for human review.")
+        ],
         "llm_calls": state.get("llm_calls", 0) + 1,
     }
 
@@ -569,45 +598,50 @@ def human_approval_agent(state: TravelState):
 # =========================
 # Final Response Agent - original format kept, HITL feedback added
 # =========================
+
 def final_agent(state: TravelState):
+
     if state.get("approved", False):
         review_instruction = (
-            "The user approved the draft. Preserve its decisions while polishing it."
+            "The user approved the draft. "
+            "Preserve its decisions while polishing it."
         )
     else:
         review_instruction = f"""
-The user requested a revision. Apply this feedback carefully:
-{state.get('human_feedback', '') or 'Improve the draft before finalizing it.'}
+Apply the user's requested revisions:
+
+{truncate_text(state.get('human_feedback', ''), 500)}
 """
 
     final_prompt = f"""
-Generate the final travel response for the user.
-
-Human Review:
-{review_instruction}
+Generate the final travel plan.
 
 User Request:
-{state['user_query']}
+{truncate_text(state.get('user_query', ''), 1000)}
 
-Supervisor Constraints:
-{state.get('trip_constraints', {})}
+Review:
+{review_instruction}
 
-Flights:
-{state.get('flight_results', '')}
+Trip Constraints:
+{truncate_text(str(state.get('trip_constraints', {})), 500)}
 
-Hotels:
-{state.get('hotel_results', '')}
+Flight Information:
+{truncate_text(state.get('flight_results', ''), 1000)}
 
-Weather:
-{state.get('weather_results', '')}
+Hotel Information:
+{truncate_text(state.get('hotel_results', ''), 1000)}
 
-Budget Analysis:
-{state.get('budget_results', '')}
+Weather Information:
+{truncate_text(state.get('weather_results', ''), 800)}
 
-Draft Itinerary:
-{state.get('itinerary', '')}
+Budget:
+{truncate_text(state.get('budget_results', ''), 1000)}
 
-Format the final answer beautifully using these sections:
+Approved Draft Itinerary:
+{truncate_text(state.get('itinerary', ''), 2500)}
+
+Generate these sections:
+
 1. Trip Summary
 2. Flight Information
 3. Hotel Suggestions
@@ -616,18 +650,15 @@ Format the final answer beautifully using these sections:
 6. Estimated Budget
 7. Final Recommendations
 
-Important:
-- Be clear and practical.
-- Mention that live flight APIs may not provide ticket prices when pricing is unavailable.
-- Include weather-based travel advice.
-- Keep the response useful for real travel planning.
-- Incorporate the human feedback when revision was requested.
+Keep the response clear, concise, and practical.
+Do not invent live prices or availability.
 """
 
     response = llm.invoke(
         [
             SystemMessage(
-                content="You are a professional AI travel booking assistant."
+                content="You are a professional AI travel assistant. "
+                "Generate concise and accurate travel plans."
             ),
             HumanMessage(content=final_prompt),
         ]
